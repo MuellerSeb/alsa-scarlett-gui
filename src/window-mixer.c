@@ -2213,6 +2213,11 @@ static void mixer_input_pair_update_toggle_label(struct mixer_input_pair *pair) 
   );
 }
 
+static struct routing_snk *get_mixer_r_snk(
+  struct alsa_card *card,
+  int               input_num
+);
+
 static void mixer_input_pair_apply_labels(struct mixer_input_pair *pair) {
   struct mixer_state *state = pair->state;
 
