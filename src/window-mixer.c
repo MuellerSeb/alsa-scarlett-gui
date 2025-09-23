@@ -1979,14 +1979,14 @@ static void mixer_state_update_all_pages(struct mixer_state *state) {
             page = STACK_PAGE_STEREO_EMPTY;
         }
 
-        if (page == STACK_PAGE_SPLIT) {
+        if (g_strcmp0(page, STACK_PAGE_SPLIT) == 0) {
           if (mix_combined) {
             struct mixer_combined_cell *cell =
               mix_pair && mix_pair->cells ? &mix_pair->cells[input] : NULL;
             if (cell && cell->has_combined)
               page = STACK_PAGE_COMBINED;
           }
-          if (page == STACK_PAGE_SPLIT && input_combined) {
+          if (g_strcmp0(page, STACK_PAGE_SPLIT) == 0 && input_combined) {
             struct mixer_input_cell *cell =
               input_pair && input_pair->cells ? &input_pair->cells[mix] : NULL;
             if (cell && cell->has_combined)
