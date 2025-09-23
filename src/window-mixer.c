@@ -44,10 +44,12 @@ struct mixer_combined_cell {
   double             scale;
   double             volume_norm;
   double             pan_norm;
+  double             stored_volume_norm;
   double             stored_pan_norm;
   gboolean           has_combined;
   gboolean           updating;
   gboolean           is_linear;
+  gboolean           stored_volume_valid;
   gboolean           stored_pan_valid;
 };
 
@@ -324,6 +326,57 @@ static int mixer_combined_pick_channel_value(
   return best_value;
 }
 
+static void mixer_combined_compute_channel_values(
+  const struct mixer_combined_cell *cell,
+  double                            volume_norm,
+  double                            pan_norm,
+  int                              *out_left_value,
+  int                              *out_right_value
+) {
+  if (volume_norm < 0.0)
+    volume_norm = 0.0;
+  else if (volume_norm > 1.0)
+    volume_norm = 1.0;
+
+  if (pan_norm < -1.0)
+    pan_norm = -1.0;
+  else if (pan_norm > 1.0)
+    pan_norm = 1.0;
+
+  int base_value = mixer_norm_to_value(cell, volume_norm);
+  int left_value = base_value;
+  int right_value = base_value;
+
+  if (volume_norm >= 0.0001) {
+    if (pan_norm > 0.0) {
+      right_value = base_value;
+      double target_left_norm = volume_norm * (1.0 - pan_norm);
+      left_value = mixer_combined_pick_channel_value(
+        cell,
+        target_left_norm,
+        right_value,
+        pan_norm,
+        TRUE
+      );
+    } else if (pan_norm < 0.0) {
+      left_value = base_value;
+      double target_right_norm = volume_norm * (1.0 + pan_norm);
+      right_value = mixer_combined_pick_channel_value(
+        cell,
+        target_right_norm,
+        left_value,
+        pan_norm,
+        FALSE
+      );
+    }
+  }
+
+  if (out_left_value)
+    *out_left_value = left_value;
+  if (out_right_value)
+    *out_right_value = right_value;
+}
+
 static void mixer_combined_update_volume_label(
   struct mixer_combined_cell *cell,
   int                         alsa_value
@@ -407,90 +460,75 @@ static void mixer_combined_sync(struct mixer_combined_cell *cell) {
   double left_norm = mixer_value_to_norm(cell, left_value);
   double right_norm = mixer_value_to_norm(cell, right_value);
   double volume_norm = MAX(left_norm, right_norm);
+  gboolean have_volume = volume_norm >= 0.0001;
 
-  gboolean have_pan_ratio = volume_norm >= 0.0001;
+  double pan_norm;
 
-  if (!have_pan_ratio) {
-    volume_norm = 0.0;
-    if (cell->stored_pan_valid)
-      cell->pan_norm = cell->stored_pan_norm;
-    else
-      cell->pan_norm = 0.0;
+  if (!have_volume) {
+    pan_norm = cell->stored_pan_valid ? cell->stored_pan_norm : 0.0;
   } else {
-    double pan = (right_norm - left_norm) / volume_norm;
-    if (pan < -1.0)
-      pan = -1.0;
-    else if (pan > 1.0)
-      pan = 1.0;
-
-    gboolean keep_stored = FALSE;
-
-    if (cell->stored_pan_valid) {
-      double stored_pan = cell->stored_pan_norm;
-      double tolerance = 1.0 / MIXER_PAN_RANGE;
-
-      if (fabs(pan - stored_pan) <= tolerance) {
-        keep_stored = TRUE;
-      } else if (volume_norm < 0.1) {
-        int base_value = MAX(left_value, right_value);
-        int expected_left_value = base_value;
-        int expected_right_value = base_value;
-
-        if (stored_pan > 0.0) {
-          double base_norm = mixer_value_to_norm(cell, base_value);
-          double target_left_norm = base_norm * (1.0 - stored_pan);
-          expected_left_value = mixer_combined_pick_channel_value(
-            cell,
-            target_left_norm,
-            expected_right_value,
-            stored_pan,
-            TRUE
-          );
-        } else if (stored_pan < 0.0) {
-          double base_norm = mixer_value_to_norm(cell, base_value);
-          double target_right_norm = base_norm * (1.0 + stored_pan);
-          expected_right_value = mixer_combined_pick_channel_value(
-            cell,
-            target_right_norm,
-            expected_left_value,
-            stored_pan,
-            FALSE
-          );
-        }
-
-        if (ABS(left_value - expected_left_value) <= 1 &&
-            ABS(right_value - expected_right_value) <= 1)
-          keep_stored = TRUE;
-      }
-    }
-
-    if (keep_stored)
-      pan = cell->stored_pan_norm;
+    if (volume_norm < 1e-9)
+      pan_norm = 0.0;
     else
-      cell->stored_pan_norm = pan;
+      pan_norm = (right_norm - left_norm) / volume_norm;
 
-    cell->pan_norm = pan;
-    cell->stored_pan_valid = TRUE;
+    if (pan_norm < -1.0)
+      pan_norm = -1.0;
+    else if (pan_norm > 1.0)
+      pan_norm = 1.0;
   }
+
+  gboolean reuse_pan = FALSE;
+
+  if (cell->stored_volume_valid && cell->stored_pan_valid) {
+    int expected_left_value;
+    int expected_right_value;
+
+    mixer_combined_compute_channel_values(
+      cell,
+      cell->stored_volume_norm,
+      cell->stored_pan_norm,
+      &expected_left_value,
+      &expected_right_value
+    );
+
+    if (ABS(left_value - expected_left_value) <= 1 &&
+        ABS(right_value - expected_right_value) <= 1)
+      reuse_pan = TRUE;
+  }
+
+  if (reuse_pan)
+    pan_norm = cell->stored_pan_norm;
+  else if (!have_volume && !cell->stored_pan_valid)
+    pan_norm = 0.0;
 
   cell->volume_norm = volume_norm;
+  cell->pan_norm = pan_norm;
 
-  if (cell->volume_dial) {
-    cell->updating = TRUE;
-    double volume_value =
-      cell->min_val + volume_norm * (cell->max_val - cell->min_val);
-    gtk_dial_set_value(GTK_DIAL(cell->volume_dial), volume_value);
-    mixer_combined_update_volume_label(cell, (int)round(volume_value));
-    cell->updating = FALSE;
-  }
+  cell->stored_volume_norm = volume_norm;
+  cell->stored_volume_valid = TRUE;
 
-  if (cell->pan_dial) {
+  cell->stored_pan_norm = pan_norm;
+  if (have_volume || cell->stored_pan_valid)
+    cell->stored_pan_valid = TRUE;
+
+  if (cell->volume_dial || cell->pan_dial) {
     cell->updating = TRUE;
-    gtk_dial_set_value(
-      GTK_DIAL(cell->pan_dial),
-      cell->pan_norm * MIXER_PAN_RANGE
-    );
-    mixer_combined_update_pan_label(cell);
+
+    if (cell->volume_dial) {
+      int volume_value = mixer_norm_to_value(cell, cell->volume_norm);
+      gtk_dial_set_value(GTK_DIAL(cell->volume_dial), volume_value);
+      mixer_combined_update_volume_label(cell, volume_value);
+    }
+
+    if (cell->pan_dial) {
+      gtk_dial_set_value(
+        GTK_DIAL(cell->pan_dial),
+        cell->pan_norm * MIXER_PAN_RANGE
+      );
+      mixer_combined_update_pan_label(cell);
+    }
+
     cell->updating = FALSE;
   }
 }
@@ -518,60 +556,48 @@ static void mixer_combined_volume_changed(
 
   double dial_value = gtk_dial_get_value(GTK_DIAL(cell->volume_dial));
   int alsa_value = (int)round(dial_value);
+
+  if (alsa_value < cell->min_val)
+    alsa_value = cell->min_val;
+  else if (alsa_value > cell->max_val)
+    alsa_value = cell->max_val;
+
   double volume_norm = mixer_value_to_norm(cell, alsa_value);
 
-  cell->volume_norm = volume_norm;
+  if (cell->pan_norm < -1.0)
+    cell->pan_norm = -1.0;
+  else if (cell->pan_norm > 1.0)
+    cell->pan_norm = 1.0;
 
+  cell->volume_norm = volume_norm;
+  cell->stored_volume_norm = volume_norm;
+  cell->stored_volume_valid = TRUE;
   cell->stored_pan_norm = cell->pan_norm;
   cell->stored_pan_valid = TRUE;
-
-  double pan = cell->pan_norm;
-
-  if (pan < -1.0)
-    pan = -1.0;
-  else if (pan > 1.0)
-    pan = 1.0;
 
   int left_value;
   int right_value;
 
-  if (volume_norm < 0.0001) {
-    left_value = alsa_value;
-    right_value = alsa_value;
-  } else if (pan > 0.0) {
-    right_value = alsa_value;
-    double target_left_norm = volume_norm * (1.0 - pan);
-    left_value = mixer_combined_pick_channel_value(
-      cell,
-      target_left_norm,
-      right_value,
-      pan,
-      TRUE
-    );
-  } else if (pan < 0.0) {
-    left_value = alsa_value;
-    double target_right_norm = volume_norm * (1.0 + pan);
-    right_value = mixer_combined_pick_channel_value(
-      cell,
-      target_right_norm,
-      left_value,
-      pan,
-      FALSE
-    );
-  } else {
-    left_value = alsa_value;
-    right_value = alsa_value;
-  }
-
-  double left_norm_actual = mixer_value_to_norm(cell, left_value);
-  double right_norm_actual = mixer_value_to_norm(cell, right_value);
-  cell->volume_norm = MAX(left_norm_actual, right_norm_actual);
+  mixer_combined_compute_channel_values(
+    cell,
+    cell->volume_norm,
+    cell->pan_norm,
+    &left_value,
+    &right_value
+  );
 
   cell->updating = TRUE;
   alsa_set_elem_value(cell->left_elem, left_value);
   alsa_set_elem_value(cell->right_elem, right_value);
 
-  mixer_combined_update_volume_label(cell, alsa_value);
+  double left_norm_actual = mixer_value_to_norm(cell, left_value);
+  double right_norm_actual = mixer_value_to_norm(cell, right_value);
+  cell->volume_norm = MAX(left_norm_actual, right_norm_actual);
+  cell->stored_volume_norm = cell->volume_norm;
+
+  int display_value = mixer_norm_to_value(cell, cell->volume_norm);
+  mixer_combined_update_volume_label(cell, display_value);
+  mixer_combined_update_pan_label(cell);
   cell->updating = FALSE;
 }
 
@@ -596,16 +622,16 @@ static void mixer_combined_pan_changed(
   cell->stored_pan_norm = cell->pan_norm;
   cell->stored_pan_valid = TRUE;
 
-  double left_norm = cell->volume_norm;
-  double right_norm = cell->volume_norm;
+  int left_value;
+  int right_value;
 
-  if (pan_norm > 0)
-    left_norm *= 1.0 - pan_norm;
-  else if (pan_norm < 0)
-    right_norm *= 1.0 + pan_norm;
-
-  int left_value = mixer_norm_to_value(cell, left_norm);
-  int right_value = mixer_norm_to_value(cell, right_norm);
+  mixer_combined_compute_channel_values(
+    cell,
+    cell->volume_norm,
+    cell->pan_norm,
+    &left_value,
+    &right_value
+  );
 
   cell->updating = TRUE;
   alsa_set_elem_value(cell->left_elem, left_value);
@@ -613,11 +639,11 @@ static void mixer_combined_pan_changed(
   double left_norm_actual = mixer_value_to_norm(cell, left_value);
   double right_norm_actual = mixer_value_to_norm(cell, right_value);
   cell->volume_norm = MAX(left_norm_actual, right_norm_actual);
+  cell->stored_volume_norm = cell->volume_norm;
+  cell->stored_volume_valid = TRUE;
   mixer_combined_update_pan_label(cell);
-  mixer_combined_update_volume_label(
-    cell,
-    (int)round(gtk_dial_get_value(GTK_DIAL(cell->volume_dial)))
-  );
+  int display_value = mixer_norm_to_value(cell, cell->volume_norm);
+  mixer_combined_update_volume_label(cell, display_value);
   cell->updating = FALSE;
 }
 
@@ -799,9 +825,12 @@ static void mixer_combined_create_widgets(struct mixer_combined_cell *cell) {
     add_mixer_hover_controller(cell->pan_box);
   }
 
+  cell->volume_norm = 0.0;
+  cell->stored_volume_norm = 0.0;
+  cell->stored_volume_valid = FALSE;
   cell->pan_norm = 0.0;
   cell->stored_pan_norm = 0.0;
-  cell->stored_pan_valid = TRUE;
+  cell->stored_pan_valid = FALSE;
 
   cell->has_combined = TRUE;
 }
