@@ -423,14 +423,53 @@ static void mixer_combined_sync(struct mixer_combined_cell *cell) {
     else if (pan > 1.0)
       pan = 1.0;
 
+    gboolean keep_stored = FALSE;
+
     if (cell->stored_pan_valid) {
-      double tolerance = 0.5 / MIXER_PAN_RANGE;
-      if (fabs(pan - cell->stored_pan_norm) <= tolerance)
-        pan = cell->stored_pan_norm;
+      double stored_pan = cell->stored_pan_norm;
+      double tolerance = 1.0 / MIXER_PAN_RANGE;
+
+      if (fabs(pan - stored_pan) <= tolerance) {
+        keep_stored = TRUE;
+      } else if (volume_norm < 0.1) {
+        int base_value = MAX(left_value, right_value);
+        int expected_left_value = base_value;
+        int expected_right_value = base_value;
+
+        if (stored_pan > 0.0) {
+          double base_norm = mixer_value_to_norm(cell, base_value);
+          double target_left_norm = base_norm * (1.0 - stored_pan);
+          expected_left_value = mixer_combined_pick_channel_value(
+            cell,
+            target_left_norm,
+            expected_right_value,
+            stored_pan,
+            TRUE
+          );
+        } else if (stored_pan < 0.0) {
+          double base_norm = mixer_value_to_norm(cell, base_value);
+          double target_right_norm = base_norm * (1.0 + stored_pan);
+          expected_right_value = mixer_combined_pick_channel_value(
+            cell,
+            target_right_norm,
+            expected_left_value,
+            stored_pan,
+            FALSE
+          );
+        }
+
+        if (ABS(left_value - expected_left_value) <= 1 &&
+            ABS(right_value - expected_right_value) <= 1)
+          keep_stored = TRUE;
+      }
     }
 
+    if (keep_stored)
+      pan = cell->stored_pan_norm;
+    else
+      cell->stored_pan_norm = pan;
+
     cell->pan_norm = pan;
-    cell->stored_pan_norm = pan;
     cell->stored_pan_valid = TRUE;
   }
 
