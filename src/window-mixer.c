@@ -33,12 +33,14 @@ struct mixer_combined_cell {
   GtkStack          *right_stack;
   GtkWidget         *left_widget;
   GtkWidget         *right_widget;
+  GtkWidget         *combined_box;
   GtkWidget         *volume_box;
   GtkWidget         *volume_dial;
   GtkWidget         *volume_label;
   GtkWidget         *pan_box;
-  GtkWidget         *pan_dial;
+  GtkWidget         *pan_scale;
   GtkWidget         *pan_label;
+  GtkWidget         *pan_placeholder;
   int                min_val;
   int                max_val;
   int                min_cdB;
@@ -77,12 +79,14 @@ struct mixer_input_cell {
   GtkStack                *right_stack;
   GtkWidget               *left_widget;
   GtkWidget               *right_widget;
+  GtkWidget               *combined_box;
   GtkWidget               *volume_box;
   GtkWidget               *volume_dial;
   GtkWidget               *volume_label;
   GtkWidget               *pan_box;
-  GtkWidget               *pan_dial;
+  GtkWidget               *pan_scale;
   GtkWidget               *pan_label;
+  GtkWidget               *pan_placeholder;
   int                      min_val;
   int                      max_val;
   int                      min_cdB;
@@ -129,7 +133,7 @@ struct mixer_stereo_block {
   GtkWidget                *volume_dial;
   GtkWidget                *volume_label;
   GtkWidget                *pan_box;
-  GtkWidget                *pan_dial;
+  GtkWidget                *pan_scale;
   GtkWidget                *pan_label;
   struct alsa_elem         *elem[2][2];
   int                       min_val;
@@ -426,10 +430,10 @@ static void mixer_combined_sync(struct mixer_combined_cell *cell) {
     cell->updating = FALSE;
   }
 
-  if (cell->pan_dial) {
+  if (cell->pan_scale) {
     cell->updating = TRUE;
-    gtk_dial_set_value(
-      GTK_DIAL(cell->pan_dial),
+    gtk_range_set_value(
+      GTK_RANGE(cell->pan_scale),
       cell->pan_norm * MIXER_PAN_RANGE
     );
     mixer_combined_update_pan_label(cell);
@@ -496,8 +500,11 @@ static void mixer_combined_pan_changed(
   if (cell->updating)
     return;
 
-  double dial_value = gtk_dial_get_value(GTK_DIAL(cell->pan_dial));
-  double pan_norm = dial_value / MIXER_PAN_RANGE;
+  if (!cell->pan_scale)
+    return;
+
+  double slider_value = gtk_range_get_value(GTK_RANGE(cell->pan_scale));
+  double pan_norm = slider_value / MIXER_PAN_RANGE;
 
   if (pan_norm < -1.0)
     pan_norm = -1.0;
@@ -611,37 +618,53 @@ static void mixer_combined_create_widgets(struct mixer_combined_cell *cell) {
   gtk_box_append(GTK_BOX(cell->volume_box), cell->volume_dial);
   gtk_box_append(GTK_BOX(cell->volume_box), cell->volume_label);
 
-  cell->pan_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  cell->pan_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   gtk_widget_set_hexpand(cell->pan_box, TRUE);
-  gtk_widget_set_vexpand(cell->pan_box, TRUE);
+  gtk_widget_set_vexpand(cell->pan_box, FALSE);
 
-  cell->pan_dial = gtk_dial_new_with_range(
+  cell->pan_scale = gtk_scale_new_with_range(
+    GTK_ORIENTATION_HORIZONTAL,
     -MIXER_PAN_RANGE,
     MIXER_PAN_RANGE,
+    1.0
+  );
+  gtk_range_set_increments(
+    GTK_RANGE(cell->pan_scale),
     1.0,
     MIXER_PAN_RANGE / 5.0
   );
-  gtk_widget_set_vexpand(cell->pan_dial, TRUE);
-  gtk_dial_set_has_origin(GTK_DIAL(cell->pan_dial), TRUE);
-  gtk_dial_set_zero_db(GTK_DIAL(cell->pan_dial), 0.0);
-  gtk_dial_set_can_control(GTK_DIAL(cell->pan_dial), TRUE);
-  gtk_dial_set_round_digits(GTK_DIAL(cell->pan_dial), 0);
+  gtk_scale_set_draw_value(GTK_SCALE(cell->pan_scale), FALSE);
+  gtk_widget_set_hexpand(cell->pan_scale, TRUE);
 
   cell->pan_label = gtk_label_new(NULL);
   gtk_widget_add_css_class(cell->pan_label, "gain");
 
   g_signal_connect(
-    cell->pan_dial,
+    cell->pan_scale,
     "value-changed",
     G_CALLBACK(mixer_combined_pan_changed),
     cell
   );
 
-  gtk_box_append(GTK_BOX(cell->pan_box), cell->pan_dial);
+  gtk_box_append(GTK_BOX(cell->pan_box), cell->pan_scale);
   gtk_box_append(GTK_BOX(cell->pan_box), cell->pan_label);
 
-  gtk_stack_add_named(cell->left_stack, cell->volume_box, STACK_PAGE_COMBINED);
-  gtk_stack_add_named(cell->right_stack, cell->pan_box, STACK_PAGE_COMBINED);
+  cell->combined_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_hexpand(cell->combined_box, TRUE);
+  gtk_widget_set_vexpand(cell->combined_box, TRUE);
+  gtk_box_append(GTK_BOX(cell->combined_box), cell->pan_box);
+  gtk_box_append(GTK_BOX(cell->combined_box), cell->volume_box);
+
+  gtk_stack_add_named(cell->left_stack, cell->combined_box, STACK_PAGE_COMBINED);
+
+  cell->pan_placeholder = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand(cell->pan_placeholder, TRUE);
+  gtk_widget_set_vexpand(cell->pan_placeholder, FALSE);
+  gtk_stack_add_named(
+    cell->right_stack,
+    cell->pan_placeholder,
+    STACK_PAGE_COMBINED
+  );
 
   GtkWidget *mix_label_left = g_object_get_data(
     G_OBJECT(cell->left_widget),
@@ -870,10 +893,10 @@ static void mixer_input_sync(struct mixer_input_cell *cell) {
     cell->updating = FALSE;
   }
 
-  if (cell->pan_dial) {
+  if (cell->pan_scale) {
     cell->updating = TRUE;
-    gtk_dial_set_value(
-      GTK_DIAL(cell->pan_dial),
+    gtk_range_set_value(
+      GTK_RANGE(cell->pan_scale),
       cell->pan_norm * MIXER_PAN_RANGE
     );
     mixer_input_update_balance_label(cell);
@@ -934,8 +957,11 @@ static void mixer_input_balance_changed(GtkWidget *widget, gpointer user_data) {
   if (cell->updating)
     return;
 
-  double dial_value = gtk_dial_get_value(GTK_DIAL(cell->pan_dial));
-  double pan_norm = dial_value / MIXER_PAN_RANGE;
+  if (!cell->pan_scale)
+    return;
+
+  double slider_value = gtk_range_get_value(GTK_RANGE(cell->pan_scale));
+  double pan_norm = slider_value / MIXER_PAN_RANGE;
 
   if (pan_norm < -1.0)
     pan_norm = -1.0;
@@ -1049,37 +1075,53 @@ static void mixer_input_create_widgets(struct mixer_input_cell *cell) {
   gtk_box_append(GTK_BOX(cell->volume_box), cell->volume_dial);
   gtk_box_append(GTK_BOX(cell->volume_box), cell->volume_label);
 
-  cell->pan_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  cell->pan_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   gtk_widget_set_hexpand(cell->pan_box, TRUE);
-  gtk_widget_set_vexpand(cell->pan_box, TRUE);
+  gtk_widget_set_vexpand(cell->pan_box, FALSE);
 
-  cell->pan_dial = gtk_dial_new_with_range(
+  cell->pan_scale = gtk_scale_new_with_range(
+    GTK_ORIENTATION_HORIZONTAL,
     -MIXER_PAN_RANGE,
     MIXER_PAN_RANGE,
+    1.0
+  );
+  gtk_range_set_increments(
+    GTK_RANGE(cell->pan_scale),
     1.0,
     MIXER_PAN_RANGE / 5.0
   );
-  gtk_widget_set_vexpand(cell->pan_dial, TRUE);
-  gtk_dial_set_has_origin(GTK_DIAL(cell->pan_dial), TRUE);
-  gtk_dial_set_zero_db(GTK_DIAL(cell->pan_dial), 0.0);
-  gtk_dial_set_can_control(GTK_DIAL(cell->pan_dial), TRUE);
-  gtk_dial_set_round_digits(GTK_DIAL(cell->pan_dial), 0);
+  gtk_scale_set_draw_value(GTK_SCALE(cell->pan_scale), FALSE);
+  gtk_widget_set_hexpand(cell->pan_scale, TRUE);
 
   cell->pan_label = gtk_label_new(NULL);
   gtk_widget_add_css_class(cell->pan_label, "gain");
 
   g_signal_connect(
-    cell->pan_dial,
+    cell->pan_scale,
     "value-changed",
     G_CALLBACK(mixer_input_balance_changed),
     cell
   );
 
-  gtk_box_append(GTK_BOX(cell->pan_box), cell->pan_dial);
+  gtk_box_append(GTK_BOX(cell->pan_box), cell->pan_scale);
   gtk_box_append(GTK_BOX(cell->pan_box), cell->pan_label);
 
-  gtk_stack_add_named(cell->left_stack, cell->volume_box, STACK_PAGE_INPUT_LEFT);
-  gtk_stack_add_named(cell->right_stack, cell->pan_box, STACK_PAGE_INPUT_RIGHT);
+  cell->combined_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+  gtk_widget_set_hexpand(cell->combined_box, TRUE);
+  gtk_widget_set_vexpand(cell->combined_box, TRUE);
+  gtk_box_append(GTK_BOX(cell->combined_box), cell->pan_box);
+  gtk_box_append(GTK_BOX(cell->combined_box), cell->volume_box);
+
+  gtk_stack_add_named(cell->left_stack, cell->combined_box, STACK_PAGE_INPUT_LEFT);
+
+  cell->pan_placeholder = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand(cell->pan_placeholder, TRUE);
+  gtk_widget_set_vexpand(cell->pan_placeholder, FALSE);
+  gtk_stack_add_named(
+    cell->right_stack,
+    cell->pan_placeholder,
+    STACK_PAGE_INPUT_RIGHT
+  );
 
   GtkWidget *mix_label_left = g_object_get_data(
     G_OBJECT(cell->left_widget),
@@ -1433,10 +1475,10 @@ static void mixer_stereo_block_sync(struct mixer_stereo_block *block) {
     block->updating = FALSE;
   }
 
-  if (block->pan_dial) {
+  if (block->pan_scale) {
     block->updating = TRUE;
-    gtk_dial_set_value(
-      GTK_DIAL(block->pan_dial),
+    gtk_range_set_value(
+      GTK_RANGE(block->pan_scale),
       block->pan_norm * MIXER_PAN_RANGE
     );
     mixer_stereo_update_pan_label(block);
@@ -1508,8 +1550,11 @@ static void mixer_stereo_block_pan_changed(
   if (block->updating)
     return;
 
-  double dial_value = gtk_dial_get_value(GTK_DIAL(block->pan_dial));
-  double pan_norm = dial_value / MIXER_PAN_RANGE;
+  if (!block->pan_scale)
+    return;
+
+  double slider_value = gtk_range_get_value(GTK_RANGE(block->pan_scale));
+  double pan_norm = slider_value / MIXER_PAN_RANGE;
 
   if (pan_norm < -1.0)
     pan_norm = -1.0;
@@ -1631,40 +1676,42 @@ static void mixer_stereo_block_create_widgets(struct mixer_stereo_block *block) 
   gtk_box_append(GTK_BOX(block->volume_box), block->volume_dial);
   gtk_box_append(GTK_BOX(block->volume_box), block->volume_label);
 
-  block->pan_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  block->pan_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   gtk_widget_set_hexpand(block->pan_box, TRUE);
-  gtk_widget_set_vexpand(block->pan_box, TRUE);
+  gtk_widget_set_vexpand(block->pan_box, FALSE);
 
-  block->pan_dial = gtk_dial_new_with_range(
+  block->pan_scale = gtk_scale_new_with_range(
+    GTK_ORIENTATION_HORIZONTAL,
     -MIXER_PAN_RANGE,
     MIXER_PAN_RANGE,
+    1.0
+  );
+  gtk_range_set_increments(
+    GTK_RANGE(block->pan_scale),
     1.0,
     MIXER_PAN_RANGE / 5.0
   );
-  gtk_widget_set_vexpand(block->pan_dial, TRUE);
-  gtk_dial_set_has_origin(GTK_DIAL(block->pan_dial), TRUE);
-  gtk_dial_set_zero_db(GTK_DIAL(block->pan_dial), 0.0);
-  gtk_dial_set_can_control(GTK_DIAL(block->pan_dial), TRUE);
-  gtk_dial_set_round_digits(GTK_DIAL(block->pan_dial), 0);
+  gtk_scale_set_draw_value(GTK_SCALE(block->pan_scale), FALSE);
+  gtk_widget_set_hexpand(block->pan_scale, TRUE);
 
   block->pan_label = gtk_label_new(NULL);
   gtk_widget_add_css_class(block->pan_label, "gain");
 
   g_signal_connect(
-    block->pan_dial,
+    block->pan_scale,
     "value-changed",
     G_CALLBACK(mixer_stereo_block_pan_changed),
     block
   );
 
-  gtk_box_append(GTK_BOX(block->pan_box), block->pan_dial);
+  gtk_box_append(GTK_BOX(block->pan_box), block->pan_scale);
   gtk_box_append(GTK_BOX(block->pan_box), block->pan_label);
 
   GtkWidget *combined_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
   gtk_widget_set_hexpand(combined_box, TRUE);
   gtk_widget_set_vexpand(combined_box, TRUE);
-  gtk_box_append(GTK_BOX(combined_box), block->volume_box);
   gtk_box_append(GTK_BOX(combined_box), block->pan_box);
+  gtk_box_append(GTK_BOX(combined_box), block->volume_box);
 
   gtk_stack_add_named(block->top_left_stack, combined_box, STACK_PAGE_STEREO_MAIN);
 
@@ -2008,6 +2055,15 @@ static void mixer_state_update_all_pages(struct mixer_state *state) {
       if (!gtk_stack_get_child_by_name(stack, page))
         page = STACK_PAGE_SPLIT;
 
+      gboolean hide_stack = FALSE;
+
+      if (mix_combined && mix_is_right)
+        hide_stack = TRUE;
+
+      if (input_combined && input_is_right)
+        hide_stack = TRUE;
+
+      gtk_widget_set_visible(GTK_WIDGET(stack), !hide_stack);
       gtk_stack_set_visible_child_name(stack, page);
     }
   }
@@ -2064,14 +2120,22 @@ static void mixer_pair_apply_labels(struct mixer_pair *pair) {
       'A' + pair->left_mix,
       'A' + pair->right_mix
     );
-    if (left_mix_left_label)
+    if (left_mix_left_label) {
       gtk_label_set_text(GTK_LABEL(left_mix_left_label), label);
-    if (left_mix_right_label)
-      gtk_label_set_text(GTK_LABEL(left_mix_right_label), label);
-    if (right_mix_left_label)
-      gtk_label_set_text(GTK_LABEL(right_mix_left_label), pan_label_text);
-    if (right_mix_right_label)
-      gtk_label_set_text(GTK_LABEL(right_mix_right_label), pan_label_text);
+      gtk_widget_set_visible(left_mix_left_label, TRUE);
+    }
+    if (left_mix_right_label) {
+      gtk_label_set_text(GTK_LABEL(left_mix_right_label), pan_label_text);
+      gtk_widget_set_visible(left_mix_right_label, TRUE);
+    }
+    if (right_mix_left_label) {
+      gtk_label_set_text(GTK_LABEL(right_mix_left_label), "");
+      gtk_widget_set_visible(right_mix_left_label, FALSE);
+    }
+    if (right_mix_right_label) {
+      gtk_label_set_text(GTK_LABEL(right_mix_right_label), "");
+      gtk_widget_set_visible(right_mix_right_label, FALSE);
+    }
   } else {
     snprintf(
       label,
@@ -2079,20 +2143,28 @@ static void mixer_pair_apply_labels(struct mixer_pair *pair) {
       "Mix %c",
       'A' + pair->left_mix
     );
-    if (left_mix_left_label)
+    if (left_mix_left_label) {
       gtk_label_set_text(GTK_LABEL(left_mix_left_label), label);
-    if (left_mix_right_label)
+      gtk_widget_set_visible(left_mix_left_label, TRUE);
+    }
+    if (left_mix_right_label) {
       gtk_label_set_text(GTK_LABEL(left_mix_right_label), label);
+      gtk_widget_set_visible(left_mix_right_label, TRUE);
+    }
     snprintf(
       label,
       sizeof(label),
       "Mix %c",
       'A' + pair->right_mix
     );
-    if (right_mix_left_label)
+    if (right_mix_left_label) {
       gtk_label_set_text(GTK_LABEL(right_mix_left_label), label);
-    if (right_mix_right_label)
+      gtk_widget_set_visible(right_mix_left_label, TRUE);
+    }
+    if (right_mix_right_label) {
       gtk_label_set_text(GTK_LABEL(right_mix_right_label), label);
+      gtk_widget_set_visible(right_mix_right_label, TRUE);
+    }
   }
 }
 
@@ -2141,6 +2213,38 @@ static void mixer_input_pair_update_toggle_label(struct mixer_input_pair *pair) 
   );
 }
 
+static void mixer_input_pair_apply_labels(struct mixer_input_pair *pair) {
+  struct mixer_state *state = pair->state;
+
+  if (!state || !state->card)
+    return;
+
+  struct routing_snk *left = get_mixer_r_snk(
+    state->card,
+    pair->left_input + 1
+  );
+  struct routing_snk *right = get_mixer_r_snk(
+    state->card,
+    pair->right_input + 1
+  );
+
+  if (left) {
+    if (left->mixer_label_top)
+      gtk_widget_set_visible(left->mixer_label_top, TRUE);
+    if (left->mixer_label_bottom)
+      gtk_widget_set_visible(left->mixer_label_bottom, TRUE);
+  }
+
+  gboolean show_right = !pair->combined;
+
+  if (right) {
+    if (right->mixer_label_top)
+      gtk_widget_set_visible(right->mixer_label_top, show_right);
+    if (right->mixer_label_bottom)
+      gtk_widget_set_visible(right->mixer_label_bottom, show_right);
+  }
+}
+
 static void mixer_input_pair_set_combined(
   struct mixer_input_pair *pair,
   gboolean                 combined
@@ -2155,6 +2259,7 @@ static void mixer_input_pair_set_combined(
 
   pair->combined = combined;
   mixer_input_pair_update_toggle_label(pair);
+  mixer_input_pair_apply_labels(pair);
 
   if (pair->cells) {
     for (int i = 0; i < state->mix_count; i++) {
@@ -2222,8 +2327,10 @@ GtkWidget *create_mixer_controls(struct alsa_card *card) {
   gtk_frame_set_child(GTK_FRAME(top), mixer_top);
 
   gtk_widget_set_halign(mixer_top, GTK_ALIGN_CENTER);
-  gtk_widget_set_valign(mixer_top, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(mixer_top, GTK_ALIGN_START);
   gtk_grid_set_column_homogeneous(GTK_GRID(mixer_top), TRUE);
+  gtk_grid_set_column_spacing(GTK_GRID(mixer_top), 6);
+  gtk_grid_set_row_spacing(GTK_GRID(mixer_top), 6);
 
   GArray *elems = card->elems;
 

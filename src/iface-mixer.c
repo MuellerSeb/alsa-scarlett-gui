@@ -1094,6 +1094,14 @@ GtkWidget *create_iface_mixer_main(struct alsa_card *card) {
 
   create_scrollable_window(card->window_mixer, mixer_top);
 
+  GtkWidget *mixer_scroll = gtk_window_get_child(GTK_WINDOW(card->window_mixer));
+  if (GTK_IS_SCROLLED_WINDOW(mixer_scroll)) {
+    gtk_scrolled_window_set_propagate_natural_height(
+      GTK_SCROLLED_WINDOW(mixer_scroll),
+      FALSE
+    );
+  }
+
   GtkWidget *levels_top = create_levels_controls(card);
 
   card->window_levels = create_subwindow(
